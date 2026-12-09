@@ -1,0 +1,39 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "main": ".open-next/worker.js",
+  "name": "miaswacrm",
+  "compatibility_date": "2026-12-09",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "miaswacrm"
+    }
+  ],
+  "images": {
+    "binding": "IMAGES"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "vars": {
+    "NEXT_PUBLIC_SUPABASE_URL": "https://mcpqqlyuwoidetqqsdli.supabase.co",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_WkC3Bd3XPigE8cHd9FK6Cg_SS_mxeKa",
+    "NEXT_PUBLIC_SITE_URL": "https://miaswacrm.00xmiftahul-hoque.workers.dev",
+    "NEXT_PUBLIC_APP_LOCALE": "en"
+  }
+}
+
