@@ -90,6 +90,8 @@ export function WhatsAppConfig() {
   const [statusMeta, setStatusMeta] = useState<MetaErrorMeta | null>(null);
   const [saveFailure, setSaveFailure] = useState<MetaFailure | null>(null);
   const [wabaSubscription, setWabaSubscription] = useState<WabaSubscription | null>(null);
+  const [isTestNumber, setIsTestNumber] = useState(false);
+  const [webhookSignatureConfigured, setWebhookSignatureConfigured] = useState<boolean | null>(null);
   // Guards against re-hydrating the form when the load effect below
   // re-runs for reasons unrelated to actually switching accounts —
   // e.g. Supabase's onAuthStateChange fires a token refresh (new
@@ -120,12 +122,13 @@ export function WhatsAppConfig() {
   // in the row). When false, the saved config is metadata-only and
   // Meta will silently drop every inbound event — that's the
   // multi-number bug that prompted this work.
-  const isRegistered = Boolean(config?.registered_at);
+  const isRegistered = Boolean(config?.registered_at) || isTestNumber;
   const lastRegistrationError = config?.last_registration_error ?? null;
 
   const [verifyingRegistration, setVerifyingRegistration] = useState(false);
   type RegistrationProbe = {
     live: boolean;
+    is_test_number?: boolean;
     checks: Record<string, boolean | null>;
     errors?: string[];
     last_registration_error?: string | null;
@@ -200,12 +203,25 @@ export function WhatsAppConfig() {
             setStatusMessage('');
             setStatusMeta(null);
             setWabaSubscription(payload.waba_subscription ?? null);
+            setIsTestNumber(Boolean(payload.is_test_number));
+            setWebhookSignatureConfigured(
+              typeof payload.webhook_signature_configured === 'boolean'
+                ? payload.webhook_signature_configured
+                : null,
+            );
+            if (payload.registered_at && !data.registered_at) {
+              setConfig((prev) =>
+                prev ? { ...prev, registered_at: payload.registered_at, status: 'connected' } : prev,
+              );
+            }
           } else {
             setConnectionStatus('disconnected');
             setResetReason(payload.needs_reset ? 'token_corrupted' : payload.reason === 'meta_api_error' ? 'meta_api_error' : null);
             setStatusMessage(payload.message || '');
             setStatusMeta(payload.meta ?? null);
             setWabaSubscription(null);
+            setIsTestNumber(false);
+            setWebhookSignatureConfigured(null);
           }
         } catch (err) {
           console.error('Health check failed:', err);
@@ -399,6 +415,15 @@ export function WhatsAppConfig() {
         setStatusMessage('');
         setStatusMeta(null);
         setWabaSubscription(payload.waba_subscription ?? null);
+        setIsTestNumber(Boolean(payload.is_test_number));
+        setWebhookSignatureConfigured(
+          typeof payload.webhook_signature_configured === 'boolean'
+            ? payload.webhook_signature_configured
+            : null,
+        );
+        if (payload.registered_at && config && !config.registered_at) {
+          setConfig({ ...config, registered_at: payload.registered_at, status: 'connected' });
+        }
         toast.success(
           payload.phone_info?.verified_name
             ? t('connectedTo', { name: payload.phone_info.verified_name })
@@ -410,6 +435,8 @@ export function WhatsAppConfig() {
         setStatusMessage(payload.message || '');
         setStatusMeta(payload.meta ?? null);
         setWabaSubscription(null);
+        setIsTestNumber(false);
+        setWebhookSignatureConfigured(null);
         toast.error(payload.message || t('apiConnectionFailed'), { duration: 10000 });
       }
     } catch (err) {
@@ -430,6 +457,10 @@ export function WhatsAppConfig() {
       });
       const data = (await res.json()) as RegistrationProbe;
       setRegistrationProbe(data);
+      setIsTestNumber(Boolean(data.is_test_number ?? data.checks?.is_test_number));
+      if (typeof data.checks?.webhook_signature_configured === 'boolean') {
+        setWebhookSignatureConfigured(data.checks.webhook_signature_configured);
+      }
       if (data.live) {
         toast.success(t('fullyWired'));
       } else {
@@ -660,9 +691,11 @@ export function WhatsAppConfig() {
                     'mb-0 ' + (isRegistered ? 'text-emerald-200' : 'text-amber-200')
                   }
                 >
-                  {isRegistered
-                    ? t('registered')
-                    : t('notRegistered')}
+                  {isTestNumber
+                    ? 'Meta Test Number Ready (Pre-registered)'
+                    : isRegistered
+                      ? t('registered')
+                      : t('notRegistered')}
                 </AlertTitle>
               </div>
               <Button
@@ -681,7 +714,16 @@ export function WhatsAppConfig() {
               </Button>
             </div>
             <AlertDescription className="text-muted-foreground mt-2 text-xs leading-relaxed">
-              {isRegistered ? (
+              {isTestNumber ? (
+                <span>
+                  Detected official Meta Developer WhatsApp Test Number. It is pre-registered by Meta and does not require a two-step verification PIN.
+                  {webhookSignatureConfigured === false && (
+                    <span className="mt-1 block text-amber-300">
+                      Warning: META_APP_SECRET is not configured on the server — incoming webhook POST events will fail signature verification until it is added.
+                    </span>
+                  )}
+                </span>
+              ) : isRegistered ? (
                 <span
                   dangerouslySetInnerHTML={{
                     __html: t('subscribedSince', {
@@ -854,7 +896,13 @@ export function WhatsAppConfig() {
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground tracking-widest"
               />
               <p className="text-xs text-muted-foreground leading-relaxed">
-                <span dangerouslySetInnerHTML={{ __html: t('pinHint') }} />
+                {isTestNumber ? (
+                  <span>
+                    Not required for Meta test numbers. Only enter a 6-digit PIN if you connect a live production WhatsApp Business number later.
+                  </span>
+                ) : (
+                  <span dangerouslySetInnerHTML={{ __html: t('pinHint') }} />
+                )}
               </p>
             </div>
           </CardContent>

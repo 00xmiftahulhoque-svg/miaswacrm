@@ -137,4 +137,25 @@ describe("middleware — every dashboard route requires a session", () => {
     expect(res.status).toBe(307);
     expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
   });
+
+  it("redirects / directly in middleware so it never enters Next ResponseCache", async () => {
+    mockUser = null;
+    refreshedCookies = [ROTATED];
+    const unauthRes = await middleware(new NextRequest("https://app.test/"));
+    expect(unauthRes.status).toBe(307);
+    expect(new URL(unauthRes.headers.get("location")!).pathname).toBe("/login");
+    expect(unauthRes.cookies.get(ROTATED.name)?.value).toBe(ROTATED.value);
+
+    mockUser = { id: "user-1" };
+    const authRes = await middleware(new NextRequest("https://app.test/"));
+    expect(authRes.status).toBe(307);
+    expect(new URL(authRes.headers.get("location")!).pathname).toBe("/dashboard");
+  });
+
+  it("fast-rejects /api/whatsapp/config with 401 when no Supabase cookie is present", async () => {
+    const res = await middleware(
+      new NextRequest("https://app.test/api/whatsapp/config"),
+    );
+    expect(res.status).toBe(401);
+  });
 });

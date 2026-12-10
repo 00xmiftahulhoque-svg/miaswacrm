@@ -149,20 +149,35 @@ export async function verifyPhoneNumber(
 
 /**
  * Best-effort diagnostic query for Meta's phone registration state
- * (account_mode, platform_type, code_verification_status, status).
+ * (account_mode, platform_type, is_pin_enabled, code_verification_status, status).
+ * Falls back to smaller field sets if a Graph version or token rejects a field.
  */
 export async function getPhoneNumberRegistrationState(
   args: VerifyPhoneNumberArgs
-): Promise<Partial<MetaPhoneInfo>> {
+): Promise<Partial<MetaPhoneInfo> & { is_pin_enabled?: boolean }> {
   const { phoneNumberId, accessToken } = args
-  const url = `${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,verified_name,code_verification_status,platform_type,account_mode,status`
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  })
-  if (!response.ok) {
-    await throwMetaError(response, `Meta API error: ${response.status}`)
+  const fieldSets = [
+    'id,display_phone_number,verified_name,quality_rating,account_mode,platform_type,is_pin_enabled,code_verification_status,status',
+    'id,display_phone_number,verified_name,quality_rating,account_mode,platform_type,code_verification_status',
+    'id,display_phone_number,verified_name,quality_rating',
+  ]
+  let lastError: unknown
+  for (const fields of fieldSets) {
+    const url = `${META_API_BASE}/${phoneNumberId}?fields=${fields}`
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+    if (response.ok) {
+      return response.json()
+    }
+    const err = await readMetaError(response, `Meta API error: ${response.status}`)
+    lastError = err
+    // Only retry with fewer fields when Meta reports an unsupported/nonexisting field (code 100).
+    if (err.code !== 100) {
+      throw err
+    }
   }
-  return response.json()
+  throw lastError
 }
 
 export async function getPhoneNumberHealth(

@@ -102,7 +102,12 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
 }))
 
 const meta = vi.hoisted(() => ({
-  verifyPhoneNumber: vi.fn(async () => ({ id: '111222333', display_phone_number: '+1 555 0100' })),
+  verifyPhoneNumber: vi.fn(
+    async (): Promise<{ id: string; display_phone_number: string; verified_name?: string }> => ({
+      id: '111222333',
+      display_phone_number: '+1 555 0100',
+    }),
+  ),
   getPhoneNumberRegistrationState: vi.fn(async () => ({})),
   listWabaPhoneNumbers: vi.fn(async () => [{ id: '111222333' }]),
   registerPhoneNumber: vi.fn(async () => ({ success: true })),
@@ -349,10 +354,57 @@ describe('POST /api/whatsapp/config partial updates & diagnostics', () => {
       success: true,
       saved: true,
       registered: true,
+      is_test_number: true,
       registration_skipped: false,
       subscribed: true,
     })
     expect(meta.registerPhoneNumber).not.toHaveBeenCalled()
     expect(meta.subscribeWabaToApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('detects verified_name "Test Number" as a Meta test number even without account_mode and skips /register', async () => {
+    meta.verifyPhoneNumber.mockResolvedValueOnce({
+      id: '1502695896263267',
+      display_phone_number: '+1 555 000 0000',
+      verified_name: 'Test Number',
+    })
+    meta.getPhoneNumberRegistrationState.mockRejectedValueOnce(new Error('field unsupported'))
+    meta.listWabaPhoneNumbers.mockResolvedValueOnce([{ id: '1502695896263267' }])
+
+    const res = await saveConfig({
+      phone_number_id: '1502695896263267',
+      pin: '123456',
+    })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body).toMatchObject({
+      success: true,
+      saved: true,
+      registered: true,
+      is_test_number: true,
+      subscribed: true,
+    })
+    expect(meta.registerPhoneNumber).not.toHaveBeenCalled()
+    expect(meta.subscribeWabaToApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports is_test_number and registered=true on GET for a Meta test number', async () => {
+    storedConfig = { ...STORED_CONFIG, registered_at: null }
+    meta.getPhoneNumberRegistrationState.mockResolvedValueOnce({
+      account_mode: 'SANDBOX',
+      platform_type: 'CLOUD_API',
+      verified_name: 'Test Number',
+    })
+
+    const res = await GET()
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body).toMatchObject({
+      connected: true,
+      is_test_number: true,
+      registered: true,
+    })
   })
 })

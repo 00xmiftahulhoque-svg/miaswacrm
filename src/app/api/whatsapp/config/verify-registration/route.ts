@@ -7,6 +7,7 @@ import {
   verifyPhoneNumber,
 } from '@/lib/whatsapp/meta-api'
 import { explainMetaError } from '@/lib/whatsapp/meta-error-explain'
+import { isMetaTestNumber } from '@/lib/whatsapp/waba-pairing'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 
@@ -70,6 +71,7 @@ export async function GET() {
     config_exists: boolean
     token_decryptable: boolean
     phone_metadata_ok: boolean
+    is_test_number: boolean
     waba_subscribed_to_app: boolean | null
     locally_marked_registered: boolean
     webhook_signature_configured: boolean
@@ -77,6 +79,7 @@ export async function GET() {
     config_exists: true,
     token_decryptable: true,
     phone_metadata_ok: false,
+    is_test_number: false,
     waba_subscribed_to_app: null,
     locally_marked_registered: config.registered_at != null,
     webhook_signature_configured: Boolean(process.env.META_APP_SECRET?.trim()),
@@ -85,8 +88,9 @@ export async function GET() {
   const metaCtx = { phoneNumberId: config.phone_number_id, wabaId: config.waba_id }
 
   // 1. Phone metadata
+  let basePhoneInfo: { verified_name?: string } | null = null
   try {
-    await verifyPhoneNumber({
+    basePhoneInfo = await verifyPhoneNumber({
       phoneNumberId: config.phone_number_id,
       accessToken,
     })
@@ -104,6 +108,7 @@ export async function GET() {
     code_verification_status?: string
     platform_type?: string
     account_mode?: string
+    verified_name?: string
   } | null = null
   try {
     const regState = await getPhoneNumberRegistrationState({
@@ -115,24 +120,33 @@ export async function GET() {
       code_verification_status: regState.code_verification_status,
       platform_type: regState.platform_type,
       account_mode: regState.account_mode,
-    }
-    if (
-      !checks.locally_marked_registered &&
-      regState.account_mode === 'SANDBOX' &&
-      regState.platform_type === 'CLOUD_API'
-    ) {
-      const nowIso = new Date().toISOString()
-      const { error: syncErr } = await supabase
-        .from('whatsapp_config')
-        .update({ registered_at: nowIso, updated_at: nowIso })
-        .eq('account_id', accountId)
-      if (!syncErr) {
-        checks.locally_marked_registered = true
-        config.registered_at = nowIso
-      }
+      verified_name: regState.verified_name ?? basePhoneInfo?.verified_name,
     }
   } catch {
-    // Some tokens may restrict extra inspection fields; non-fatal.
+    if (basePhoneInfo) {
+      metaPhoneStatus = { verified_name: basePhoneInfo.verified_name }
+    }
+  }
+
+  const isTestNumber = isMetaTestNumber(metaPhoneStatus ?? basePhoneInfo)
+  checks.is_test_number = isTestNumber
+  if (isTestNumber && !checks.locally_marked_registered) {
+    const nowIso = new Date().toISOString()
+    const { error: syncErr } = await supabase
+      .from('whatsapp_config')
+      .update({
+        registered_at: nowIso,
+        last_registration_error: null,
+        updated_at: nowIso,
+      })
+      .eq('account_id', accountId)
+    if (!syncErr) {
+      checks.locally_marked_registered = true
+      config.registered_at = nowIso
+    } else {
+      // Viewers cannot update the row via RLS, yet the Meta test number is ready.
+      checks.locally_marked_registered = true
+    }
   }
 
   // 3. WABA subscription — only meaningful if we have a waba_id
@@ -160,7 +174,7 @@ export async function GET() {
     )
   }
 
-  if (!checks.locally_marked_registered) {
+  if (!isTestNumber && !checks.locally_marked_registered) {
     const metaHint = metaPhoneStatus?.platform_type
       ? ` (Meta reports platform=${metaPhoneStatus.platform_type}, status=${metaPhoneStatus.status ?? 'unknown'})`
       : ''
@@ -175,14 +189,16 @@ export async function GET() {
     )
   }
 
+  const registrationReady = isTestNumber || checks.locally_marked_registered
   const live =
     checks.phone_metadata_ok &&
     (checks.waba_subscribed_to_app ?? false) &&
-    checks.locally_marked_registered &&
+    registrationReady &&
     checks.webhook_signature_configured
 
   return NextResponse.json({
     live,
+    is_test_number: isTestNumber,
     checks,
     meta_phone_status: metaPhoneStatus,
     errors,

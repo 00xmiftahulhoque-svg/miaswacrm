@@ -23,6 +23,7 @@ import {
 import {
   appSubscriptionState,
   describeWabaPhoneMismatch,
+  isMetaTestNumber,
   isNumericMetaId,
   phoneNumberBelongsToWaba,
 } from '@/lib/whatsapp/waba-pairing'
@@ -121,7 +122,7 @@ export async function GET() {
 
     const { data: config, error: configError } = await supabase
       .from('whatsapp_config')
-      .select('phone_number_id, waba_id, access_token, status')
+      .select('phone_number_id, waba_id, access_token, status, registered_at')
       .eq('account_id', accountId)
       .maybeSingle()
 
@@ -187,6 +188,41 @@ export async function GET() {
       )
     }
 
+    let resolvedPhoneInfo = phoneInfo
+    if (typeof getPhoneNumberRegistrationState === 'function') {
+      try {
+        const regState = await getPhoneNumberRegistrationState({
+          phoneNumberId: config.phone_number_id,
+          accessToken,
+        })
+        resolvedPhoneInfo = { ...phoneInfo, ...regState }
+      } catch {
+        // Non-fatal; proceed with base verifyPhoneNumber metadata.
+      }
+    }
+    const isTestNumber = isMetaTestNumber(resolvedPhoneInfo)
+    let registeredAt: string | null = config.registered_at ?? null
+    if (isTestNumber && !registeredAt) {
+      const nowIso = new Date().toISOString()
+      try {
+        const { error: syncErr } = await supabaseAdmin()
+          .from('whatsapp_config')
+          .update({
+            registered_at: nowIso,
+            status: 'connected',
+            last_registration_error: null,
+            updated_at: nowIso,
+          })
+          .eq('account_id', accountId)
+        if (!syncErr) {
+          registeredAt = nowIso
+        }
+      } catch {
+        // Non-fatal in read path / unit tests; still report is_test_number accurately.
+        registeredAt = nowIso
+      }
+    }
+
     // Credentials work. Also report whether the WABA is subscribed to
     // this app — valid credentials with an unsubscribed WABA is exactly
     // the "connected but no messages arrive" state (issue #505). Never
@@ -220,7 +256,11 @@ export async function GET() {
 
     return NextResponse.json({
       connected: true,
-      phone_info: phoneInfo,
+      is_test_number: isTestNumber,
+      registered: Boolean(registeredAt) || isTestNumber,
+      registered_at: registeredAt,
+      webhook_signature_configured: Boolean(process.env.META_APP_SECRET?.trim()),
+      phone_info: resolvedPhoneInfo,
       waba_subscription: wabaSubscription,
     })
   } catch (error) {
@@ -471,33 +511,29 @@ export async function POST(request: Request) {
     // is not a failure, just an incomplete-but-valid save.
     let registrationSkipped = false
 
+    let registrationState: Partial<typeof phoneInfo> = phoneInfo
+    if (typeof getPhoneNumberRegistrationState === 'function') {
+      try {
+        const extra = await getPhoneNumberRegistrationState({
+          phoneNumberId: phone_number_id,
+          accessToken: accessTokenToUse,
+        })
+        registrationState = { ...phoneInfo, ...extra }
+      } catch {
+        // Best-effort only; fall back to verifyPhoneNumber metadata.
+      }
+    }
+    const isTestNumber = isMetaTestNumber(registrationState)
+
     const needsRegistration = !sameNumber || (typeof pin === 'string' && pin.length > 0)
-    if (needsRegistration) {
+    if (isTestNumber) {
+      // Official Meta Developer Test Numbers are pre-registered by Meta and do
+      // not use POST /{phone_number_id}/register or a 2-step verification PIN.
+      registeredAt = existing?.registered_at ?? new Date().toISOString()
+      registrationSkipped = false
+    } else if (needsRegistration) {
       if (!pin) {
-        // No PIN provided. Meta TEST numbers (account_mode=SANDBOX) are
-        // pre-registered on Cloud API and expose no two-step verification
-        // PIN, whereas LIVE production numbers under a WABA require
-        // POST /{phone_number_id}/register with the 6-digit 2FA PIN so
-        // inbound webhooks route to this app.
-        let isSandboxCloudApi = false
-        if (typeof getPhoneNumberRegistrationState === 'function') {
-          try {
-            const state = await getPhoneNumberRegistrationState({
-              phoneNumberId: phone_number_id,
-              accessToken: accessTokenToUse,
-            })
-            isSandboxCloudApi =
-              state?.account_mode === 'SANDBOX' &&
-              state?.platform_type === 'CLOUD_API'
-          } catch {
-            // Best-effort only; treat as needing explicit PIN registration.
-          }
-        }
-        if (isSandboxCloudApi) {
-          registeredAt = new Date().toISOString()
-        } else {
-          registrationSkipped = true
-        }
+        registrationSkipped = true
       } else {
         try {
           await registerPhoneNumber({
@@ -613,13 +649,14 @@ export async function POST(request: Request) {
       success: true,
       saved: true,
       registered: registeredAt != null,
+      is_test_number: isTestNumber,
       // Credentials are valid and saved, but inbound webhook
-      // registration was skipped because no PIN was supplied (e.g. a
-      // Meta test number). The UI shows the "Not registered" banner
+      // registration was skipped because no PIN was supplied on a
+      // live number. The UI shows the "Not registered" banner
       // rather than claiming the number is fully live.
       registration_skipped: registrationSkipped,
       subscribed: Boolean(subscribedAppsAt),
-      phone_info: phoneInfo,
+      phone_info: registrationState,
     })
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {

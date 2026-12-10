@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  getPhoneNumberRegistrationState,
   getSubscribedApps,
   registerPhoneNumber,
   subscribeWabaToApp,
 } from './meta-api';
+import { isMetaTestNumber } from './waba-pairing';
 
 function okResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -185,5 +187,48 @@ describe('getSubscribedApps', () => {
     await expect(
       getSubscribedApps({ wabaId: 'WABA_1', accessToken: 'tok' }),
     ).rejects.toThrow(/Invalid OAuth token/);
+  });
+});
+
+describe('Meta test number detection and field fallback', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('identifies SANDBOX or "Test Number" profiles without hardcoding specific phone IDs', () => {
+    expect(isMetaTestNumber({ account_mode: 'SANDBOX' })).toBe(true);
+    expect(isMetaTestNumber({ verified_name: 'Test Number' })).toBe(true);
+    expect(isMetaTestNumber({ account_mode: 'LIVE', verified_name: 'Test Number' })).toBe(false);
+    expect(isMetaTestNumber({ account_mode: 'LIVE', verified_name: 'MIAS Engineering' })).toBe(false);
+  });
+
+  it('falls back cleanly when Meta rejects an optional Graph field with code 100', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        errorResponse(400, {
+          error: { message: 'Tried accessing nonexisting field (is_pin_enabled)', code: 100 },
+        }),
+      )
+      .mockResolvedValueOnce(
+        okResponse({
+          id: '1502695896263267',
+          verified_name: 'Test Number',
+          account_mode: 'SANDBOX',
+          platform_type: 'CLOUD_API',
+        }),
+      );
+
+    const state = await getPhoneNumberRegistrationState({
+      phoneNumberId: '1502695896263267',
+      accessToken: 'tok',
+    });
+
+    expect(state.account_mode).toBe('SANDBOX');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

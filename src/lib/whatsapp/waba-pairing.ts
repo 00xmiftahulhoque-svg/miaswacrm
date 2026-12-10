@@ -5,7 +5,23 @@
  * because the WABA that got subscribed wasn't the one owning the number.
  */
 
-import type { SubscribedApp, WabaPhoneNumber } from './meta-api'
+import type { MetaPhoneInfo, SubscribedApp, WabaPhoneNumber } from './meta-api'
+
+/**
+ * Detect whether Meta metadata identifies this number as an official
+ * Meta Developer WhatsApp Test Number (SANDBOX mode or "Test Number"
+ * display profile when not in LIVE mode). Pre-registered by Meta and
+ * requires no two-step verification PIN or /register call.
+ */
+export function isMetaTestNumber(
+  info: Partial<MetaPhoneInfo> | null | undefined,
+): boolean {
+  if (!info) return false
+  const mode = info.account_mode?.trim().toUpperCase()
+  if (mode === 'SANDBOX') return true
+  if (mode === 'LIVE') return false
+  return info.verified_name?.trim().toLowerCase() === 'test number'
+}
 
 /**
  * Meta object ids (Phone Number ID, WABA ID, App ID) are decimal digit
