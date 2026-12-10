@@ -252,9 +252,13 @@ vi.mock('@/lib/contacts/dedupe', () => ({
   isUniqueViolation: () => false,
 }))
 
-vi.mock('@/lib/whatsapp/webhook-signature', () => ({
-  verifyMetaWebhookSignature: () => true,
-}))
+vi.mock('@/lib/whatsapp/webhook-signature', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/whatsapp/webhook-signature')>()
+  return {
+    ...actual,
+    verifyMetaWebhookSignature: () => true,
+  }
+})
 vi.mock('@/lib/whatsapp/template-webhook', () => ({
   isTemplateWebhookField: (field: string) =>
     field.startsWith('message_template_'),
@@ -277,7 +281,7 @@ vi.mock('@/lib/whatsapp/message-status-sync', () => ({
   applyMessageStatus: h.applyMessageStatus,
 }))
 
-import { POST } from './route'
+import { GET, POST } from './route'
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
 import { findExistingContact } from '@/lib/contacts/dedupe'
 import { handleTemplateWebhookChange } from '@/lib/whatsapp/template-webhook'
@@ -1227,5 +1231,57 @@ describe('inbound webhook: first_inbound_message fires once', () => {
     h.state.messageUpsertResult = []
     await runWebhook()
     expect(h.state.firstInboundClaims).toBe(0)
+  })
+})
+
+describe('GET /api/whatsapp/webhook verification', () => {
+  it('returns hub.challenge as plain text 200 when hub.mode=subscribe and token matches WHATSAPP_VERIFY_TOKEN', async () => {
+    const prev = process.env.WHATSAPP_VERIFY_TOKEN
+    process.env.WHATSAPP_VERIFY_TOKEN = 'expected-verify-token'
+    try {
+      const req = new Request(
+        'http://localhost/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=expected-verify-token&hub.challenge=challenge-123',
+      )
+      const res = await GET(req)
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Type')).toContain('text/plain')
+      expect(await res.text()).toBe('challenge-123')
+    } finally {
+      if (prev === undefined) delete process.env.WHATSAPP_VERIFY_TOKEN
+      else process.env.WHATSAPP_VERIFY_TOKEN = prev
+    }
+  })
+
+  it('returns 403 when hub.verify_token does not match WHATSAPP_VERIFY_TOKEN', async () => {
+    const prev = process.env.WHATSAPP_VERIFY_TOKEN
+    process.env.WHATSAPP_VERIFY_TOKEN = 'expected-verify-token'
+    try {
+      const req = new Request(
+        'http://localhost/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=wrong-token&hub.challenge=challenge-123',
+      )
+      const res = await GET(req)
+
+      expect(res.status).toBe(403)
+    } finally {
+      if (prev === undefined) delete process.env.WHATSAPP_VERIFY_TOKEN
+      else process.env.WHATSAPP_VERIFY_TOKEN = prev
+    }
+  })
+
+  it('returns 403 when hub.mode is not subscribe or challenge is missing', async () => {
+    const prev = process.env.WHATSAPP_VERIFY_TOKEN
+    process.env.WHATSAPP_VERIFY_TOKEN = 'expected-verify-token'
+    try {
+      const req = new Request(
+        'http://localhost/api/whatsapp/webhook?hub.mode=unsubscribe&hub.verify_token=expected-verify-token&hub.challenge=challenge-123',
+      )
+      const res = await GET(req)
+
+      expect(res.status).toBe(403)
+    } finally {
+      if (prev === undefined) delete process.env.WHATSAPP_VERIFY_TOKEN
+      else process.env.WHATSAPP_VERIFY_TOKEN = prev
+    }
   })
 })

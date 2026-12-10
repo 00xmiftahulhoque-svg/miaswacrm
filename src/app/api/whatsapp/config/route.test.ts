@@ -17,8 +17,9 @@ const STORED_CONFIG = {
   verify_token: null,
 }
 
-let storedConfig: Omit<typeof STORED_CONFIG, 'registered_at'> & {
+let storedConfig: Omit<typeof STORED_CONFIG, 'registered_at' | 'verify_token'> & {
   registered_at: string | null
+  verify_token: string | null
 } | null = null
 
 function makeSupabaseMock() {
@@ -78,18 +79,21 @@ vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => supabaseMock),
 }))
 
-const serviceRole = vi.hoisted(() => ({ lookups: 0 }))
+const serviceRole = vi.hoisted(() => ({ lookups: 0, initError: null as Error | null }))
 
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(() => ({
-    from: vi.fn(() => {
-      serviceRole.lookups += 1
-      const b: Record<string, unknown> = {}
-      for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(() => b)
-      b.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
-      return b
-    }),
-  })),
+  createClient: vi.fn(() => {
+    if (serviceRole.initError) throw serviceRole.initError
+    return {
+      from: vi.fn(() => {
+        serviceRole.lookups += 1
+        const b: Record<string, unknown> = {}
+        for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(() => b)
+        b.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
+        return b
+      }),
+    }
+  }),
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -144,6 +148,7 @@ beforeEach(() => {
   configUpdates.length = 0
   configDeletes = 0
   serviceRole.lookups = 0
+  serviceRole.initError = null
   supabaseMock = makeSupabaseMock()
   for (const fn of Object.values(meta)) fn.mockClear()
 })
@@ -264,5 +269,68 @@ describe('GET /api/whatsapp/config', () => {
     expect(body.connected).toBe(true)
     expect(JSON.stringify(body)).not.toContain('plaintext-token')
     expect(JSON.stringify(body)).not.toContain('enc-token')
+  })
+})
+
+describe('POST /api/whatsapp/config partial updates & diagnostics', () => {
+  it('reuses stored access_token and preserves waba_id and verify_token on update when omitted', async () => {
+    storedConfig = {
+      ...STORED_CONFIG,
+      registered_at: '2026-01-01T00:00:00.000Z',
+      verify_token: 'enc-verify-token',
+    }
+
+    const res = await saveConfig({
+      access_token: undefined,
+      waba_id: undefined,
+      verify_token: undefined,
+      pin: undefined,
+    })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body).toMatchObject({ success: true, saved: true })
+    expect(meta.verifyPhoneNumber).toHaveBeenCalledWith({
+      phoneNumberId: '111222333',
+      accessToken: 'plaintext-token',
+    })
+    expect(configUpdates).toHaveLength(1)
+    expect(configUpdates[0]).toMatchObject({
+      waba_id: '444555666',
+      access_token: 'enc-token',
+      verify_token: 'enc-verify-token',
+    })
+  })
+
+  it('returns 400 when access_token is missing and no stored config exists', async () => {
+    storedConfig = null
+
+    const res = await saveConfig({ access_token: undefined })
+
+    expect(res.status).toBe(400)
+    expect(metaCallCount()).toBe(0)
+  })
+
+  it('surfaces missing SUPABASE_SERVICE_ROLE_KEY instead of hiding behind generic internal error', async () => {
+    vi.resetModules()
+    serviceRole.initError = new Error('supabaseKey is required.')
+    const { POST: freshPost } = await import('./route')
+
+    const res = await freshPost(
+      new Request('http://localhost/api/whatsapp/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone_number_id: '111222333',
+          waba_id: '444555666',
+          access_token: 'caller-supplied-token',
+          pin: '123456',
+        }),
+      }),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(500)
+    expect(body.error).toContain('SUPABASE_SERVICE_ROLE_KEY')
   })
 })

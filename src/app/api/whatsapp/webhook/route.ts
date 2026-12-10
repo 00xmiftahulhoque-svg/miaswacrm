@@ -166,10 +166,32 @@ export async function GET(request: Request) {
     const verifyToken = searchParams.get('hub.verify_token')
 
     if (mode !== 'subscribe' || !challenge || !verifyToken) {
-      return NextResponse.json(
-        { error: 'Missing verification parameters' },
-        { status: 400 }
-      )
+      return new Response('Forbidden', {
+        status: 403,
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    }
+
+    // Primary check: global server-side Meta App webhook verify token.
+    // This validates the Meta Developer Console webhook callback immediately,
+    // even before any tenant saves a row in `whatsapp_config`.
+    const envVerifyToken = process.env.WHATSAPP_VERIFY_TOKEN?.trim()
+    if (envVerifyToken && verifyTokenMatches(envVerifyToken, verifyToken)) {
+      return new Response(challenge, {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    }
+
+    // Fallback: per-account verify tokens stored encrypted in `whatsapp_config`.
+    if (
+      !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      !process.env.SUPABASE_SERVICE_ROLE_KEY
+    ) {
+      return new Response('Forbidden', {
+        status: 403,
+        headers: { 'Content-Type': 'text/plain' },
+      })
     }
 
     // Fetch all whatsapp configs to check verify tokens
@@ -179,10 +201,10 @@ export async function GET(request: Request) {
 
     if (configError || !configs) {
       console.error('Error fetching configs for verification:', configError)
-      return NextResponse.json(
-        { error: 'Verification failed' },
-        { status: 403 }
-      )
+      return new Response('Verification failed', {
+        status: 403,
+        headers: { 'Content-Type': 'text/plain' },
+      })
     }
 
     // Check if any config's verify_token matches. Also collect the
@@ -226,10 +248,10 @@ export async function GET(request: Request) {
       })
     }
 
-    return NextResponse.json(
-      { error: 'Verification token mismatch' },
-      { status: 403 }
-    )
+    return new Response('Verification token mismatch', {
+      status: 403,
+      headers: { 'Content-Type': 'text/plain' },
+    })
   } catch (error) {
     console.error('Error in webhook GET verification:', error)
     return NextResponse.json(

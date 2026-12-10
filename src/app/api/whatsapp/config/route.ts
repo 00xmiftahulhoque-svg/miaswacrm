@@ -48,6 +48,25 @@ function supabaseAdmin() {
 }
 
 /**
+ * Translate runtime exceptions into a safe, diagnostic server error message
+ * so missing environment variables or Supabase failures are never masked
+ * behind an opaque "Internal server error". Never includes secret values.
+ */
+function formatConfigServerError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  if (/supabaseKey is required/i.test(raw)) {
+    return 'Server configuration error: missing SUPABASE_SERVICE_ROLE_KEY environment variable.'
+  }
+  if (/supabaseUrl is required/i.test(raw)) {
+    return 'Server configuration error: missing NEXT_PUBLIC_SUPABASE_URL environment variable.'
+  }
+  if (/ENCRYPTION_KEY/i.test(raw)) {
+    return raw
+  }
+  return raw ? `${t('common.internalServerError')}: ${raw}` : t('common.internalServerError')
+}
+
+/**
  * Shape every failed Meta call into `{ error, meta }` — the actionable
  * text plus the code / subcode / fbtrace_id / step a user can quote to
  * Meta support. Status is 400 when the fix is on the user's side (token,
@@ -206,7 +225,7 @@ export async function GET() {
   } catch (error) {
     console.error('Error in WhatsApp config GET:', error)
     return NextResponse.json(
-      { connected: false, reason: 'unknown', message: t('common.internalServerError') },
+      { connected: false, reason: 'unknown', message: formatConfigServerError(error) },
       { status: 500 }
     )
   }
@@ -231,9 +250,18 @@ export async function POST(request: Request) {
     if (!limit.success) return rateLimitResponse(limit)
 
     const body = await request.json()
-    const { phone_number_id, waba_id, access_token, verify_token, pin } = body
+    const {
+      phone_number_id,
+      waba_id: rawWabaId,
+      access_token: rawAccessToken,
+      verify_token,
+      pin,
+    } = body
 
-    if (!access_token || !phone_number_id) {
+    const trimmedAccessToken =
+      typeof rawAccessToken === 'string' ? rawAccessToken.trim() : ''
+
+    if (!phone_number_id) {
       return NextResponse.json(
         { error: t('whatsappConfig.credentialsRequired') },
         { status: 400 }
@@ -254,7 +282,12 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
-    if (waba_id !== undefined && waba_id !== null && waba_id !== '' && !isNumericMetaId(waba_id)) {
+    if (
+      rawWabaId !== undefined &&
+      rawWabaId !== null &&
+      rawWabaId !== '' &&
+      !isNumericMetaId(rawWabaId)
+    ) {
       return NextResponse.json(
         {
           error:
@@ -264,7 +297,6 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
-    const metaCtx: MetaErrorContext = { phoneNumberId: phone_number_id, wabaId: waba_id || null }
 
     if (pin !== undefined && pin !== null && pin !== '') {
       if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) {
@@ -292,7 +324,7 @@ export async function POST(request: Request) {
     if (claimedError) {
       console.error('Error checking phone_number_id ownership:', claimedError)
       return NextResponse.json(
-        { error: t('whatsappConfig.validateFailed') },
+        { error: `${t('whatsappConfig.validateFailed')}: ${claimedError.message}` },
         { status: 500 }
       )
     }
@@ -307,12 +339,58 @@ export async function POST(request: Request) {
       )
     }
 
+    // Look up any pre-existing row for this account so we can:
+    //   1. reuse stored access_token when the user saves without re-typing it,
+    //   2. preserve existing waba_id / verify_token when omitted, and
+    //   3. preserve registered_at when this number is already registered.
+    const { data: existing, error: existingError } = await supabase
+      .from('whatsapp_config')
+      .select('id, registered_at, phone_number_id, waba_id, access_token, verify_token')
+      .eq('account_id', accountId)
+      .maybeSingle()
+
+    if (existingError) {
+      console.error('Error loading existing whatsapp_config:', existingError)
+      return NextResponse.json(
+        { error: `${t('whatsappConfig.fetchFailed')}: ${existingError.message}` },
+        { status: 500 }
+      )
+    }
+
+    let accessTokenToUse = trimmedAccessToken
+    if (!accessTokenToUse) {
+      if (!existing?.access_token) {
+        return NextResponse.json(
+          { error: t('whatsappConfig.credentialsRequired') },
+          { status: 400 }
+        )
+      }
+      try {
+        accessTokenToUse = decrypt(existing.access_token)
+      } catch (err) {
+        console.error('[whatsapp/config POST] Stored token decryption failed:', err)
+        return NextResponse.json(
+          { error: t('whatsappConfig.tokenUndecryptable') },
+          { status: 400 }
+        )
+      }
+    }
+
+    const waba_id =
+      rawWabaId === undefined
+        ? existing?.waba_id ?? null
+        : typeof rawWabaId === 'string'
+          ? rawWabaId.trim() || null
+          : null
+
+    const metaCtx: MetaErrorContext = { phoneNumberId: phone_number_id, wabaId: waba_id }
+
     // Verify credentials with Meta BEFORE saving
     let phoneInfo
     try {
       phoneInfo = await verifyPhoneNumber({
         phoneNumberId: phone_number_id,
-        accessToken: access_token,
+        accessToken: accessTokenToUse,
       })
     } catch (err) {
       return metaFailure(err, 'verify_number', metaCtx)
@@ -327,7 +405,7 @@ export async function POST(request: Request) {
       try {
         wabaNumbers = await listWabaPhoneNumbers({
           wabaId: waba_id,
-          accessToken: access_token,
+          accessToken: accessTokenToUse,
         })
       } catch (err) {
         return metaFailure(err, 'waba_phone_numbers', metaCtx)
@@ -351,23 +429,13 @@ export async function POST(request: Request) {
       }
     }
 
-    // Look up any pre-existing row for this account. Two reasons: we need
-    // to know whether this number is already registered with Meta (so we
-    // can skip /register when the user didn't provide a PIN this time
-    // around), and we need the stored verify_token — the settings form
-    // never shows it, so a save that leaves the field blank must keep it
-    // rather than null it out.
-    const { data: existing } = await supabase
-      .from('whatsapp_config')
-      .select('id, registered_at, phone_number_id, verify_token')
-      .eq('account_id', accountId)
-      .maybeSingle()
-
     // Encrypt sensitive tokens before storing
     let encryptedAccessToken: string
     let encryptedVerifyToken: string | null
     try {
-      encryptedAccessToken = encrypt(access_token)
+      encryptedAccessToken = trimmedAccessToken
+        ? encrypt(accessTokenToUse)
+        : existing!.access_token
       encryptedVerifyToken = resolveVerifyTokenForSave(
         verify_token,
         existing?.verify_token ?? null
@@ -377,8 +445,7 @@ export async function POST(request: Request) {
       console.error('Encryption failed:', message)
       return NextResponse.json(
         {
-          error:
-            t('whatsappConfig.encryptFailed'),
+          error: `${t('whatsappConfig.encryptFailed')} (${message})`,
         },
         { status: 500 }
       )
@@ -420,7 +487,7 @@ export async function POST(request: Request) {
         try {
           await registerPhoneNumber({
             phoneNumberId: phone_number_id,
-            accessToken: access_token,
+            accessToken: accessTokenToUse,
             pin,
           })
           registeredAt = new Date().toISOString()
@@ -453,7 +520,7 @@ export async function POST(request: Request) {
       try {
         await subscribeWabaToApp({
           wabaId: waba_id,
-          accessToken: access_token,
+          accessToken: accessTokenToUse,
         })
         subscribedAppsAt = new Date().toISOString()
       } catch (err) {
@@ -486,7 +553,7 @@ export async function POST(request: Request) {
       if (updateError) {
         console.error('Error updating whatsapp_config:', updateError)
         return NextResponse.json(
-          { error: t('whatsappConfig.updateFailed') },
+          { error: `${t('whatsappConfig.updateFailed')}: ${updateError.message}` },
           { status: 500 }
         )
       }
@@ -506,7 +573,7 @@ export async function POST(request: Request) {
       if (insertError) {
         console.error('Error inserting whatsapp_config:', insertError)
         return NextResponse.json(
-          { error: t('whatsappConfig.saveFailed') },
+          { error: `${t('whatsappConfig.saveFailed')}: ${insertError.message}` },
           { status: 500 }
         )
       }
@@ -543,7 +610,7 @@ export async function POST(request: Request) {
       return toErrorResponse(error)
     }
     console.error('Error in WhatsApp config POST:', error)
-    return NextResponse.json({ error: t('common.internalServerError') }, { status: 500 })
+    return NextResponse.json({ error: formatConfigServerError(error) }, { status: 500 })
   }
 }
 

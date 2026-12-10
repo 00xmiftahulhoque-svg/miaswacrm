@@ -310,15 +310,14 @@ export function WhatsAppConfig() {
 
       if (tokenEdited && accessToken !== MASKED_TOKEN && accessToken.trim()) {
         payload.access_token = accessToken.trim();
-      } else if (config) {
-        // Existing config — reuse stored encrypted token by decrypting on the
-        // server. But our POST handler requires an access_token to verify
-        // with Meta. If the user didn't change the token, we need to signal
-        // that. Simplest: require token re-entry if they're updating.
-        toast.error(t('reenterAccessToken'));
+      } else if (!config) {
+        toast.error(t('accessTokenRequired'));
         setSaving(false);
         return;
       }
+      // When `config` already exists and the token wasn't changed, omit
+      // `access_token` so POST /api/whatsapp/config reuses and verifies
+      // the encrypted token already stored for this account.
 
       const res = await fetch('/api/whatsapp/config', {
         method: 'POST',
@@ -785,6 +784,12 @@ export function WhatsAppConfig() {
                       setTokenEdited(true);
                     }
                   }}
+                  onBlur={() => {
+                    if (!accessToken.trim() && config) {
+                      setAccessToken(MASKED_TOKEN);
+                      setTokenEdited(false);
+                    }
+                  }}
                   className="bg-muted border-border text-foreground placeholder:text-muted-foreground pr-10"
                 />
                 <button
@@ -815,6 +820,12 @@ export function WhatsAppConfig() {
                   if (verifyToken === MASKED_TOKEN) {
                     setVerifyToken('');
                     setVerifyEdited(true);
+                  }
+                }}
+                onBlur={() => {
+                  if (!verifyToken.trim() && config?.verify_token) {
+                    setVerifyToken(MASKED_TOKEN);
+                    setVerifyEdited(false);
                   }
                 }}
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
