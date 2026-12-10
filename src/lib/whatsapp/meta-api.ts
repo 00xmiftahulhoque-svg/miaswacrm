@@ -26,6 +26,10 @@ export interface MetaPhoneInfo {
   display_phone_number: string
   verified_name?: string
   quality_rating?: string
+  code_verification_status?: string
+  platform_type?: string
+  account_mode?: string
+  status?: string
 }
 
 export interface MetaPhoneHealth {
@@ -143,6 +147,24 @@ export async function verifyPhoneNumber(
   return response.json()
 }
 
+/**
+ * Best-effort diagnostic query for Meta's phone registration state
+ * (account_mode, platform_type, code_verification_status, status).
+ */
+export async function getPhoneNumberRegistrationState(
+  args: VerifyPhoneNumberArgs
+): Promise<Partial<MetaPhoneInfo>> {
+  const { phoneNumberId, accessToken } = args
+  const url = `${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,verified_name,code_verification_status,platform_type,account_mode,status`
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+  return response.json()
+}
+
 export async function getPhoneNumberHealth(
   args: VerifyPhoneNumberArgs
 ): Promise<MetaPhoneHealth> {
@@ -240,6 +262,12 @@ export async function registerPhoneNumber(
   })
 
   if (response.ok) {
+    const data = (await response.json().catch(() => null)) as { success?: boolean } | null
+    if (data && data.success === false) {
+      throw new MetaApiError('Meta rejected phone number registration (success: false)', {
+        httpStatus: response.status,
+      })
+    }
     return { success: true, alreadyRegistered: false }
   }
 
@@ -274,6 +302,12 @@ export async function subscribeWabaToApp(
   })
   if (!response.ok) {
     await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+  const data = (await response.json().catch(() => null)) as { success?: boolean } | null
+  if (data && data.success === false) {
+    throw new MetaApiError('Meta rejected WABA app subscription (success: false)', {
+      httpStatus: response.status,
+    })
   }
 }
 

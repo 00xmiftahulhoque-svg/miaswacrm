@@ -128,6 +128,13 @@ describe('subscribeWabaToApp', () => {
       subscribeWabaToApp({ wabaId: 'WABA_1', accessToken: 'tok' }),
     ).rejects.toThrow(/Insufficient permissions/);
   });
+
+  it('throws when Meta returns HTTP 200 with success: false', async () => {
+    fetchMock.mockResolvedValueOnce(okResponse({ success: false }));
+    await expect(
+      subscribeWabaToApp({ wabaId: 'WABA_1', accessToken: 'tok' }),
+    ).rejects.toThrow(/success: false/);
+  });
 });
 
 describe('getSubscribedApps', () => {

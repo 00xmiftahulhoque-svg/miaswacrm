@@ -7,6 +7,7 @@ import {
   toErrorResponse,
 } from '@/lib/auth/account'
 import {
+  getPhoneNumberRegistrationState,
   getSubscribedApps,
   listWabaPhoneNumbers,
   registerPhoneNumber,
@@ -473,16 +474,30 @@ export async function POST(request: Request) {
     const needsRegistration = !sameNumber || (typeof pin === 'string' && pin.length > 0)
     if (needsRegistration) {
       if (!pin) {
-        // No PIN provided. Meta TEST numbers (Developer Console) are
-        // pre-registered by Meta and expose no two-step verification
-        // PIN to set, so requiring one made them impossible to connect
-        // (issue #242). The /register + PIN step only matters for
-        // production numbers under a shared WABA (issue #136), so treat
-        // it as best-effort: skip it, save the (already Meta-verified)
-        // credentials as connected, and leave registered_at null. The
-        // UI surfaces a separate "Not registered" banner with a path to
-        // add a PIN later for users who do need inbound webhook routing.
-        registrationSkipped = true
+        // No PIN provided. Meta TEST numbers (account_mode=SANDBOX) are
+        // pre-registered on Cloud API and expose no two-step verification
+        // PIN, whereas LIVE production numbers under a WABA require
+        // POST /{phone_number_id}/register with the 6-digit 2FA PIN so
+        // inbound webhooks route to this app.
+        let isSandboxCloudApi = false
+        if (typeof getPhoneNumberRegistrationState === 'function') {
+          try {
+            const state = await getPhoneNumberRegistrationState({
+              phoneNumberId: phone_number_id,
+              accessToken: accessTokenToUse,
+            })
+            isSandboxCloudApi =
+              state?.account_mode === 'SANDBOX' &&
+              state?.platform_type === 'CLOUD_API'
+          } catch {
+            // Best-effort only; treat as needing explicit PIN registration.
+          }
+        }
+        if (isSandboxCloudApi) {
+          registeredAt = new Date().toISOString()
+        } else {
+          registrationSkipped = true
+        }
       } else {
         try {
           await registerPhoneNumber({
@@ -603,6 +618,7 @@ export async function POST(request: Request) {
       // Meta test number). The UI shows the "Not registered" banner
       // rather than claiming the number is fully live.
       registration_skipped: registrationSkipped,
+      subscribed: Boolean(subscribedAppsAt),
       phone_info: phoneInfo,
     })
   } catch (error) {
